@@ -1,211 +1,11 @@
-import mne
+from typing import Optional
 import numpy as np
-from mne_faster import find_bad_channels, find_bad_epochs
 
-
-def preproc(
-    filename: str,
-    ftype: str = ".vhdr",
-    sfreq: int = 5000,
-    head_size: float = 0.070,
-    montage: str = "easycap-M1",
-    tms_thresh: int = 5000,
-    fix_stim: bool = False,
-    tmin_cut: float = -0.002,
-    tmax_cut: float = 0.005,
-    artefactr: str = "cubic-spline",
-    bad_ch_th: int = 3,
-    lfreq: float = 2,
-    hfreq: float = 40,
-    filt: str = "lowpass-highpass-notch",
-    drop_bad_epochs: bool = True,
-    drop_bad_channels: bool = False,
-    bad_epo_th: int = 1,
-):
-    """
-    head_size: float32 = 0.095 (0.060 for infant)
-    mon: str
-    tms_thresh: float32
-    bad_ch_th: int (threshold for mne_faster bad channel detection)
-    bad_epo_th: int (threshold for mne_faster bad epoch detection)
-    """
-
-    if ftype == ".vhdr":
-        raw = mne.io.read_raw_brainvision(filename, preload=True)
-
-        if "64" in raw.info.ch_names:
-            montage_name = "easycap-M43"
-            raw.drop_channels("64")
-        else:
-            montage_name = montage
-
-        if "EMG1" in raw.info.ch_names:
-            raw.drop_channels("EMG1")
-
-        montage = mne.channels.make_standard_montage(montage_name, head_size=head_size)
-        raw.set_montage(montage, on_missing="warn")
-
-    elif ftype == ".fif":
-        raw = mne.io.read_raw_fif(filename, preload=True)
-
-        if "64" in raw.info.ch_names:
-            montage_name = "easycap-M43"
-            raw.drop_channels("64")
-        else:
-            montage_name = montage
-
-        if "EMG1" in raw.info.ch_names:
-            raw.drop_channels("EMG1")
-
-        montage = mne.channels.make_standard_montage(montage_name, head_size=head_size)
-        raw.set_montage(montage, on_missing="warn")
-
-    elif ftype == "curry":
-        raw = mne.io.read_raw_curry(filename, preload=True)
-        raw = rename_channels(raw)  # This function should be improved
-        montage = mne.channels.make_standard_montage(montage_name, head_size=head_size)
-        raw.set_montage(montage)
-
-    event_descriptions = ["Response/R128", "Stimulus/A", "128", "191"]
-
-    events, event_dict = None, None
-
-    for desc in event_descriptions:
-        try:
-            events, event_dict = mne.events_from_annotations(raw, event_id={desc: 1})
-            print(f"Successfully found events using description: '{desc}'")
-            break
-        except Exception:
-            print(f"Could not find events for description: '{desc}'. Trying next...")
-
-    if events is None:
-        print(
-            f"Could not find any standard event annotations. Looking for pulses using threshold {tms_thresh}"
-        )
-        events, event_dict = find_pulse(raw, sfreq=sfreq, thresh=tms_thresh, plot=False)
-
-    tmin, tmax = tmin_cut, tmax_cut
-
-    if artefactr == "fix_stim":
-        raw = mne.preprocessing.fix_stim_artifact(
-            raw,
-            events=events,
-            event_id=None,
-            tmin=tmin,
-            tmax=tmax,
-            baseline=(-0.2, -0.1),
-            mode="constant",
-            stim_channel=None,
-            picks=None,
-        )
-        print(f"\n \n FIXED TMS PULSE WITH MNE BETWEEN {tmin_cut} and {tmax_cut} \n \n")
-
-    elif artefactr == "arart":
-        print(" \n ###### FITTING AR MODEL to individual channels.. ###### \n")
-        raw = repair_artifact_ar(
-            raw, events, tmin=tmin, tmax=tmax, model_fit_duration=0.050, ar_lags=25
-        )
-
-    elif artefactr == "cubic-spline":
-        raw = remove_tms_pulse(raw, events, tmin, tmax)
-
-        print(
-            f"\n \n REMOVED AND INTERPOLATED TMS PULSE BETWEEN {tmin_cut} and {tmax_cut} using cubic interpolation \n \n"
-        )
-
-    epochs_tmp = mne.Epochs(
-        raw.copy().filter(
-            l_freq=1,
-            h_freq=40,
-            picks=None,
-            filter_length="auto",
-            l_trans_bandwidth="auto",
-            h_trans_bandwidth="auto",
-            n_jobs=-1,
-            method="fir",
-            iir_params=None,
-            phase="zero",
-            fir_window="hamming",
-            fir_design="firwin",
-            skip_by_annotation=("edge", "bad_acq_skip"),
-            pad="reflect_limited",
-            verbose=True,
-        ),
-        events=events,
-        tmin=-1,
-        tmax=1,
-        detrend=None,
-        baseline=None,
-        preload=True,
-    )
-
-    bad_channels = find_bad_channels(epochs_tmp, thres=bad_ch_th)
-    bad_channels += raw.info["bads"]
-
-    raw.info["bads"] = bad_channels
-
-    if drop_bad_channels == True:
-        raw.drop_channels(bad_channels)
-    else:
-        raw.interpolate_bads()
-
-    if filt == "bandpass-notch":
-        epochs = mne.Epochs(
-            raw.filter(
-                l_freq=lfreq,
-                h_freq=hfreq,
-                picks=None,
-                filter_length="auto",
-                l_trans_bandwidth="auto",
-                h_trans_bandwidth="auto",
-                n_jobs=-1,
-                method="fir",
-                iir_params=None,
-                phase="zero",
-                fir_window="hamming",
-                fir_design="firwin",
-                skip_by_annotation=("edge", "bad_acq_skip"),
-                pad="reflect_limited",
-                verbose=None,
-            ).notch_filter(50),
-            events=events,
-            tmin=-1,
-            tmax=1,
-            detrend=1,
-            baseline=None,
-            preload=True,
-        )
-    elif filt == "notch":
-        epochs = mne.Epochs(
-            raw.notch_filter(np.arange(50, 251, 50)),
-            events=events,
-            tmin=-1,
-            tmax=1,
-            detrend=1,
-            baseline=None,
-            preload=True,
-        )
-
-    elif filt == "no-filter":
-        epochs = mne.Epochs(
-            raw, events=events, tmin=-1, tmax=1, detrend=1, baseline=None, preload=True
-        )
-
-    bad_epochs = find_bad_epochs(epochs, thres=bad_epo_th)
-
-    if drop_bad_epochs:
-        epochs.drop(bad_epochs)
-
-    # RESAMPLING AS THE LAST STEP since reconstructing the raw data from sfreq > 300 Hz takes up large ammounts of RAM
-    # raw, events = raw.resample(resample, events=events)
-
-    # print(f" \n \n Resampled to {raw.info['sfreq']} \n \n")
-
-    return epochs, events, event_dict, bad_channels
+from tesa_comp_select import tesa_comp_select
 
 
 def remove_tms_pulse(raw, events, tmin, tmax):
-    from scipy.interpolate import CubicSpline, Akima1DInterpolator
+    from scipy.interpolate import CubicSpline
 
     raw.load_data()
 
@@ -227,12 +27,123 @@ def remove_tms_pulse(raw, events, tmin, tmax):
     return raw
 
 
-from statsmodels.tsa.ar_model import AutoReg
+def notch_filter_epochs(epochs):
+    from mne.filter import construct_iir_filter, filter_data
+
+    iir_params = construct_iir_filter(
+        iir_params=dict(order=4, ftype="butter", output="sos"),
+        f_pass=[48, 52],
+        f_stop=None,
+        sfreq=epochs.info["sfreq"],
+        btype="bandstop",
+        phase="zero",
+    )
+
+    def apply_bandstop(x):
+        return filter_data(
+            x,
+            sfreq=epochs.info["sfreq"],
+            l_freq=None,
+            h_freq=None,
+            method="iir",
+            iir_params=iir_params,
+            phase="zero",
+        )
+
+    epochs.apply_function(apply_bandstop, picks="all", channel_wise=True)
+
+    return epochs
+
+
+def tesa_interp_data_cs(
+    inst,
+    inst_type: str,
+    tmin: Optional[int],
+    tmax: Optional[int],
+    events: Optional[np.ndarray],
+):
+    from scipy.interpolate import CubicSpline
+
+    if inst_type == "raw":
+        inst.load_data()
+
+        def remove_tms(y):
+            s_start = int(np.ceil(inst.info["sfreq"] * tmin))
+            s_end = int(np.ceil(inst.info["sfreq"] * tmax))
+            for event_idx in events[1:, 0]:
+                first_samp = int(event_idx) - inst.first_samp + s_start
+                last_samp = int(event_idx) - inst.first_samp + s_end
+                x = np.array([first_samp, last_samp])
+                f = CubicSpline(x, y[[first_samp, last_samp]])
+                xnew = np.arange(first_samp, last_samp)
+                interp_data = f(xnew)
+                y[first_samp:last_samp] = interp_data
+            return y
+
+        inst.apply_function(remove_tms, picks="all", verbose=False)
+
+    elif inst_type == "epochs":
+        s_start = int(np.ceil(inst.info["sfreq"] * tmin))
+        s_end = int(np.ceil(inst.info["sfreq"] * tmax))
+        e_start = int(np.ceil(inst.info["sfreq"] * inst.tmin))
+        first_samp = s_start - e_start
+        last_samp = s_end - e_start
+
+        def remove_tms_epoch(y):
+            x = np.array([first_samp, last_samp])
+            f = CubicSpline(x, y[[first_samp, last_samp]])
+            xnew = np.arange(first_samp, last_samp)
+            interp_data = f(xnew)
+            y[first_samp:last_samp] = interp_data
+            return y
+
+        inst.apply_function(remove_tms_epoch, picks="all", verbose=False)
+
+    return inst
+
+
+def tesa_replace_constant_amplitude(
+    inst,
+    inst_type: str,
+    tmin: Optional[int],
+    tmax: Optional[int],
+    events: Optional[np.ndarray],
+):
+    if inst_type == "raw":
+        inst.load_data()
+
+        def remove_tms(y):
+            s_start = int(np.ceil(inst.info["sfreq"] * tmin))
+            s_end = int(np.ceil(inst.info["sfreq"] * tmax))
+            for event_idx in events[1:, 0]:
+                first_samp = int(event_idx) - inst.first_samp + s_start
+                last_samp = int(event_idx) - inst.first_samp + s_end
+                y[first_samp:last_samp] = 0
+            return y
+
+        inst.apply_function(remove_tms, picks="all", verbose=False)
+
+    elif inst_type == "epochs":
+        s_start = int(np.ceil(inst.info["sfreq"] * tmin))
+        s_end = int(np.ceil(inst.info["sfreq"] * tmax))
+        e_start = int(np.ceil(inst.info["sfreq"] * inst.tmin))
+        first_samp = s_start - e_start
+        last_samp = s_end - e_start
+
+        def remove_tms_epoch(y):
+            y[first_samp:last_samp] = 0
+            return y
+
+        inst.apply_function(remove_tms_epoch, picks="all", verbose=False)
+
+    return inst
 
 
 def repair_artifact_ar(
     raw, events, tmin=-0.005, tmax=0.025, model_fit_duration=0.050, ar_lags=25
 ):
+    from statsmodels.tsa.ar_model import AutoReg
+
     raw.load_data()
     sfreq = raw.info["sfreq"]
 
@@ -380,7 +291,7 @@ def plot_gfp(evoked, times, xlim):
 # ONLY FOR JUPYTER NOTEBOOKS
 
 
-def ica_select(epochs, ICA):
+def tesa_ica_select(epochs, ICA, use_tesa_comp_select, **kwargs):
     global ica
     ica = ICA
     global original_epochs
@@ -399,10 +310,33 @@ def ica_select(epochs, ICA):
 
     import ipywidgets as widgets
     from IPython.display import display
-    import matplotlib.pyplot as plt
 
     number_of_components = list(range(ica.n_components))
     ncs = [str(n) for n in number_of_components]
+
+    if tesa_comp_select:
+        defaults = {
+            "tmsMuscle": True,
+            "tmsMuscleThresh": 8,
+            "tmsMuscleWin": [11, 30],
+            "blink": True,
+            "blinkThresh": 2.5,
+            "blinkElecs": ["Fp1", "Fp2"],
+            "move": True,
+            "moveThresh": 2.0,
+            "moveElecs": ["F7", "F8"],
+            "muscle": True,
+            "muscleThresh": -0.31,
+            "muscleFreqIn": [7, 70],
+            "muscleFreqEx": [48, 52],
+            "elecNoise": True,
+            "elecNoiseThresh": 4,
+        }
+
+        options = defaults.copy()
+        options.update(kwargs)
+
+        suggested_comps, figures = tesa_comp_select(ica=ICA, inst=epochs, **options)
 
     output = widgets.Output()
     w = widgets.Dropdown(
@@ -418,6 +352,11 @@ def ica_select(epochs, ICA):
             output.clear_output()
             with output:
                 ica.plot_properties(original_epochs, picks=selected_comp)
+            if tesa_comp_select and selected_comp in suggested_comps:
+                figure_index = suggested_comps.index(selected_comp)
+                fig_to_show = figures[figure_index]
+                with output:
+                    display(fig_to_show)
 
     w.observe(on_change)
 
@@ -425,7 +364,7 @@ def ica_select(epochs, ICA):
         description="Exclude",
         disabled=False,
         button_style="",  # 'success', 'info', 'warning', 'danger' or ''
-        tooltip="Click me",
+        tooltip="Exclude ica component and plot overlay",
         icon="check",
     )
 

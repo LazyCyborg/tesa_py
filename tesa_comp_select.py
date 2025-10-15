@@ -48,7 +48,6 @@ def _detect_lateral_eye_movements(ica, inst, move_elecs, move_thresh):
 def _detect_persistent_muscle(
     ica, inst, muscle_thresh, muscle_freq_in=None, muscle_freq_ex=None
 ):
-    sfreq = inst.info["sfreq"]
     sources = ica.get_sources(inst)
     spectrum = sources.compute_psd(
         method="welch", fmin=1.0, fmax=100.0, picks="all", n_jobs=-1
@@ -84,10 +83,6 @@ def _detect_electrode_noise(ica, inst, elec_noise_thresh):
 
 
 def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
-    """
-    Creates an informative dashboard plot explaining why a single component was flagged.
-    This version provides more context and uses a cleaner design.
-    """
     n_reasons = len(reasons)
     # Create a figure with subplots arranged vertically
     fig, axes = plt.subplots(n_reasons, 1, figsize=(8, 3 * n_reasons), squeeze=False)
@@ -101,7 +96,7 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
         ax.yaxis.set_ticks_position("left")
         ax.xaxis.set_ticks_position("bottom")
 
-        if reason == "TMS Muscle":
+        if reason == "TMS muscle":
             score = all_scores["tms_muscle"][comp_idx]
             thresh_info = thresholds.get("tms_muscle", {})
             thresh_val = thresh_info.get("value", "N/A")
@@ -123,9 +118,9 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
                 linestyle="--",
                 label=f"Threshold ({thresh_val})",
             )
-            ax.bar_label(bar, fmt=f"%.2f", padding=5)
+            ax.bar_label(bar, padding=5)
             ax.legend(loc="upper right")
-            ax.set_xlabel("Amplitude Ratio")
+            ax.set_xlabel("Amplitude ratio")
 
         elif reason == "Blink":
             score = all_scores["blink"][comp_idx]
@@ -148,9 +143,9 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
             )
             ax.bar_label(bar, fmt=f"%.2f (Actual: {score:.2f})", padding=5)
             ax.legend(loc="upper right")
-            ax.set_xlabel("Mean Absolute Z-Score")
+            ax.set_xlabel("Mean absolute Z-score")
 
-        elif reason == "Eye Movement":
+        elif reason == "Eye movement":
             score_pair = all_scores["move"][comp_idx]
             thresh_info = thresholds.get("move", {})
             thresh_val = thresh_info.get("value", "N/A")
@@ -170,9 +165,9 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
                 label=f"Threshold ({thresh_val})",
             )
             ax.legend(loc="upper right")
-            ax.set_ylabel("Absolute Z-Score")
+            ax.set_ylabel("Absolute Z-score")
 
-        elif reason == "Persistent Muscle":
+        elif reason == "Persistent muscle":
             score = all_scores["muscle"][comp_idx]
             thresh_info = thresholds.get("muscle", {})
             thresh_val = thresh_info.get("value", "N/A")
@@ -194,15 +189,15 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
                 linestyle="--",
                 label=f"Threshold ({thresh_val})",
             )
-            ax.bar_label(bar, fmt=f"%.2f", padding=5)
+            ax.bar_label(bar, padding=5)
             ax.legend(loc="upper right")
-            ax.set_xlabel("Slope of Power Spectrum")
+            ax.set_xlabel("Slope of power spectrum")
 
-        elif reason == "Electrode Noise":
+        elif reason == "Electrode noise":
             score = all_scores["elec_noise"][comp_idx]
             thresh_val = thresholds.get("elec_noise", {}).get("value", "N/A")
 
-            ax.set_title("Electrode Noise", fontweight="bold")
+            ax.set_title("Electrode noise", fontweight="bold")
             bar = ax.barh(
                 "Max Z-Score",
                 score,
@@ -215,11 +210,13 @@ def _plot_classification_summary(comp_idx, reasons, all_scores, thresholds):
                 linestyle="--",
                 label=f"Threshold ({thresh_val})",
             )
-            ax.bar_label(bar, fmt=f"%.2f", padding=5)
+            ax.bar_label(bar, padding=5)
             ax.legend(loc="upper right")
-            ax.set_xlabel("Max Z-Score Across All Electrodes")
+            ax.set_xlabel("Max Z-Score across all electrodes")
 
-    fig.suptitle(f"Component {comp_idx} - Classification Summary", fontsize=16, y=1.02)
+    fig.suptitle(
+        f"Component {comp_idx} threshold based classifications", fontsize=12, y=1.02
+    )
     plt.tight_layout()
 
     return fig
@@ -309,7 +306,7 @@ def tesa_comp_select(ica, inst, **kwargs):
             "freq_in": options["muscleFreqIn"],
         }
         for idx in rejected_idx:
-            rejection_reasons[idx].append("Persistent Muscle")
+            rejection_reasons[idx].append("Persistent muscle")
 
     if options["elecNoise"]:
         rejected_idx, scores = _detect_electrode_noise(
@@ -318,16 +315,16 @@ def tesa_comp_select(ica, inst, **kwargs):
         all_scores["elec_noise"] = scores
         thresholds["elec_noise"] = {"value": options["elecNoiseThresh"]}
         for idx in rejected_idx:
-            rejection_reasons[idx].append("Electrode Noise")
+            rejection_reasons[idx].append("Electrode noise")
 
     suggested_indices = sorted(
         [idx for idx, reasons in rejection_reasons.items() if reasons]
     )
     figures = []
 
-    print("\n \n  ***Comoponent classification based on thresholds***\n")
+    print("\n \n  ***Component classification based on thresholds***\n")
     if not suggested_indices:
-        print("No components were automatically flagged as artifacts.")
+        print("No components were automatically flagged as artefacts.")
     else:
         print(f"Flagged {len(suggested_indices)} components: {suggested_indices}\n \n")
 
@@ -335,5 +332,6 @@ def tesa_comp_select(ica, inst, **kwargs):
         reasons = rejection_reasons[comp_idx]
         fig = _plot_classification_summary(comp_idx, reasons, all_scores, thresholds)
         figures.append(fig)
+        plt.close(fig)
 
     return suggested_indices, figures
